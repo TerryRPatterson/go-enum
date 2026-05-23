@@ -160,6 +160,33 @@ func (g *Generator) Generate(f *ast.File) ([]byte, error) {
 	}
 
 	pkg := f.Name.Name
+	// Make the output more consistent by iterating over sorted keys of map
+	var keys []string
+	for key := range enums {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	parsed_enums := make([]*Enum, 0, len(enums))
+
+	for _, name := range keys {
+		ts := enums[name]
+
+		// Parse the enum doc statement
+		enum, pErr := g.parseEnum(ts)
+		if pErr != nil {
+			continue
+		}
+		parsed_enums = append(parsed_enums, enum)
+	}
+
+	return g.GenerateFromEnums(pkg, parsed_enums)
+}
+
+func (g *Generator) GenerateFromEnums(pkg string, enums []*Enum) ([]byte, error) {
+	if len(enums) == 0 {
+		return nil, nil
+	}
 
 	vBuff := bytes.NewBuffer([]byte{})
 	err := g.t.ExecuteTemplate(vBuff, "header", map[string]any{
@@ -175,25 +202,7 @@ func (g *Generator) Generate(f *ast.File) ([]byte, error) {
 		return nil, fmt.Errorf("failed writing header: %w", err)
 	}
 
-	// Make the output more consistent by iterating over sorted keys of map
-	var keys []string
-	for key := range enums {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-
-	var created int
-	for _, name := range keys {
-		ts := enums[name]
-
-		// Parse the enum doc statement
-		enum, pErr := g.parseEnum(ts)
-		if pErr != nil {
-			continue
-		}
-
-		created++
-
+	for _, enum := range enums {
 		// Determine parse method generation logic
 		parseNeeded := g.MustParse || g.Marshal || g.anySQLEnabled() || g.Flag
 		generateParse := !g.NoParse || parseNeeded
@@ -208,7 +217,7 @@ func (g *Generator) Generate(f *ast.File) ([]byte, error) {
 
 		data := map[string]any{
 			"enum":          enum,
-			"name":          name,
+			"name":          enum.Name,
 			"lowercase":     g.LowercaseLookup,
 			"nocase":        g.CaseInsensitive,
 			"nocomments":    g.NoComments,
@@ -241,20 +250,15 @@ func (g *Generator) Generate(f *ast.File) ([]byte, error) {
 
 		err = g.t.ExecuteTemplate(vBuff, templateName, data)
 		if err != nil {
-			return vBuff.Bytes(), fmt.Errorf("failed writing enum data for enum: %q: %w", name, err)
+			return vBuff.Bytes(), fmt.Errorf("failed writing enum data for enum: %q: %w", enum.Name, err)
 		}
 
 		for _, userTemplateName := range g.userTemplateNames {
 			err = g.t.ExecuteTemplate(vBuff, userTemplateName, data)
 			if err != nil {
-				return vBuff.Bytes(), fmt.Errorf("failed writing enum data for enum: %q, template: %v: %w", name, userTemplateName, err)
+				return vBuff.Bytes(), fmt.Errorf("failed writing enum data for enum: %q, template: %v: %w", enum.Name, userTemplateName, err)
 			}
 		}
-	}
-
-	if created < 1 {
-		// Don't save anything if we didn't actually generate any successful enums.
-		return nil, nil
 	}
 
 	formatted, err := imports.Process(pkg, vBuff.Bytes(), nil)
